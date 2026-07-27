@@ -235,9 +235,13 @@ exports.login = async (req, res) => {
 
     const result = await pool.query(
       `
-      SELECT *
-      FROM users
-      WHERE LOWER(TRIM(email)) = LOWER(TRIM($1))
+      SELECT 
+        u.*,
+        COALESCE(p.mode_avance, false) AS mode_avance
+      FROM users u
+      LEFT JOIN pharmacie p
+        ON TRIM(u.codepharm) = TRIM(p.codepharm)
+      WHERE LOWER(TRIM(u.email)) = LOWER(TRIM($1))
       LIMIT 1
       `,
       [email]
@@ -255,11 +259,13 @@ exports.login = async (req, res) => {
     }
 
     const user = result.rows[0];
-if (user.role !== "PHARMACIEN") {
-  return res.status(403).json({
-    message: "Accès réservé aux pharmaciens",
-  });
-}
+
+    if (user.role !== "PHARMACIEN") {
+      return res.status(403).json({
+        message: "Accès réservé aux pharmaciens",
+      });
+    }
+
     const isValid = await bcrypt.compare(password.trim(), user.password_hash);
 
     console.log("LOGIN BACKEND TEST =", {
@@ -267,6 +273,7 @@ if (user.role !== "PHARMACIEN") {
       userId: user.id,
       role: user.role,
       statut: user.statut,
+      mode_avance: user.mode_avance,
       passwordOk: isValid,
       hashStart: user.password_hash?.substring(0, 10),
     });
@@ -299,6 +306,7 @@ if (user.role !== "PHARMACIEN") {
         codepharm: user.codepharm,
         code_resid: user.code_resid,
         statut: user.statut,
+        mode_avance: user.mode_avance,
       },
     });
   } catch (err) {

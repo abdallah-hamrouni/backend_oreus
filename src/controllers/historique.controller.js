@@ -2,9 +2,6 @@ const pool = require("../../db");
 
 /**
  * Historique pharmacien
- * - utilisé par l'application mobile
- * - filtre par codepharm
- * - groupe les caisses si elles appartiennent à la même signature
  */
 exports.getHistorique = async (req, res) => {
   try {
@@ -21,10 +18,10 @@ exports.getHistorique = async (req, res) => {
       [codepharm]
     );
 
-    res.status(200).json(result.rows);
+    return res.status(200).json(result.rows);
   } catch (err) {
     console.error("Erreur historique :", err);
-    res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: err.message });
   }
 };
 
@@ -53,10 +50,10 @@ exports.getHistoriquePdfDetails = async (req, res) => {
       });
     }
 
-    res.status(200).json(result.rows[0]);
+    return res.status(200).json(result.rows[0]);
   } catch (err) {
     console.error("Erreur détail PDF historique :", err);
-    res.status(500).json({
+    return res.status(500).json({
       error: err.message,
     });
   }
@@ -64,9 +61,6 @@ exports.getHistoriquePdfDetails = async (req, res) => {
 
 /**
  * Historique résidence
- * - utilisé par dashboard résidence
- * - filtre par code_resid
- * - même logique de groupement que pharmacien
  */
 exports.getHistoriqueResidence = async (req, res) => {
   try {
@@ -83,10 +77,10 @@ exports.getHistoriqueResidence = async (req, res) => {
       [codeResid]
     );
 
-    res.status(200).json(result.rows);
+    return res.status(200).json(result.rows);
   } catch (err) {
     console.error("Erreur historique résidence :", err);
-    res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: err.message });
   }
 };
 
@@ -115,18 +109,15 @@ exports.getHistoriquePdfDetailsResidence = async (req, res) => {
       });
     }
 
-    res.status(200).json(result.rows[0]);
+    return res.status(200).json(result.rows[0]);
   } catch (err) {
     console.error("Erreur détail PDF historique résidence :", err);
-    res.status(500).json({
+    return res.status(500).json({
       error: err.message,
     });
   }
 };
 
-/**
- * Requête commune historique pharmacien/résidence
- */
 function buildHistoriqueGroupedQuery(filterType) {
   const whereClause =
     filterType === "code_resid"
@@ -147,6 +138,10 @@ function buildHistoriqueGroupedQuery(filterType) {
         h.nom_signataire,
         h.commentaire_global,
         h.commentaires,
+
+        COALESCE(h.taches_effectuees, '[]'::jsonb) AS taches_effectuees,
+        COALESCE(h.patients, '[]'::jsonb) AS patients,
+
         h.total_caisses,
         h.caisses_scannes,
         h.nombre_patients,
@@ -160,14 +155,7 @@ function buildHistoriqueGroupedQuery(filterType) {
         COALESCE(
           'SIGN-' || COALESCE(h.signature_id, s.id)::text,
           'HIST-' || h.id::text
-        ) AS group_key,
-
-        COUNT(*) OVER (
-          PARTITION BY
-            h.code_resid,
-            h.date_debut_livraison::date,
-            h.date_fin_livraison::date
-        ) AS caisses_livrees_globales_raw
+        ) AS group_key
 
       FROM historique_livraison h
 
@@ -177,18 +165,14 @@ function buildHistoriqueGroupedQuery(filterType) {
           sl.numcaisse
         FROM signature_livraison sl
         WHERE TRIM(sl.codepharm) = TRIM(h.codepharm)
-        AND TRIM(sl.code_resid) = TRIM(h.code_resid)
-
-        -- Important :
-        -- On ne filtre plus par date ici.
-        -- Si une signature contient plusieurs caisses avec des périodes différentes,
-        -- elles doivent quand même être groupées ensemble.
-        AND EXISTS (
-          SELECT 1
-          FROM regexp_split_to_table(sl.numcaisse, ',') AS caisse_signee
-          WHERE TRIM(caisse_signee) = TRIM(h.numcaisse)
-        )
-
+          AND TRIM(sl.code_resid) = TRIM(h.code_resid)
+          AND EXISTS (
+            SELECT 1
+            FROM regexp_split_to_table(sl.numcaisse, ',') AS caisse_signee
+            WHERE regexp_replace(UPPER(TRIM(caisse_signee)), '[[:space:]]+', '', 'g')
+                =
+                regexp_replace(UPPER(TRIM(h.numcaisse::text)), '[[:space:]]+', '', 'g')
+          )
         ORDER BY sl.id DESC
         LIMIT 1
       ) s ON true
@@ -216,6 +200,18 @@ function buildHistoriqueGroupedQuery(filterType) {
         MIN(hb.commentaire_global) AS commentaire_global,
         MIN(hb.commentaires::text) AS commentaires,
 
+        COALESCE(
+          (
+            SELECT x.taches_effectuees
+            FROM historique_base x
+            WHERE x.group_key = hb.group_key
+              AND x.taches_effectuees <> '[]'::jsonb
+            ORDER BY x.id DESC
+            LIMIT 1
+          ),
+          '[]'::jsonb
+        ) AS taches_effectuees,
+
         MAX(hb.total_caisses) AS total_caisses,
         COUNT(DISTINCT TRIM(hb.numcaisse)) AS caisses_scannes,
 
@@ -229,8 +225,6 @@ function buildHistoriqueGroupedQuery(filterType) {
           0
         ) AS caisses_restantes_globales,
 
-        -- Important :
-        -- Pour une signature groupée, on affiche la période globale.
         MIN(hb.date_debut_livraison::date) AS date_debut_livraison,
         MAX(hb.date_fin_livraison::date) AS date_fin_livraison,
 
@@ -243,35 +237,13 @@ function buildHistoriqueGroupedQuery(filterType) {
             'date_fin_livraison', TO_CHAR(hb.date_fin_livraison::date, 'YYYY-MM-DD'),
             'nombre_patients', COALESCE(hb.nombre_patients, 0),
             'nombre_piluliers', COALESCE(hb.nombre_piluliers, 0),
-            'patients',
-              COALESCE(
-                (
-                  SELECT json_agg(
-                    json_build_object(
-                      'codepatient', cp.codepatient,
-                      'nompatient', cp.nompatient,
-                      'nbpilulier', cp.nbpilulier
-                    )
-                    ORDER BY cp.id
-                  )
-                  FROM caisse_piluliers cp
-                  WHERE TRIM(cp.codepharm) = TRIM(hb.codepharm)
-                  AND TRIM(cp.coderesid) = TRIM(hb.code_resid)
-                  AND TRIM(cp.numcaisse) = TRIM(hb.numcaisse)
-                  AND cp.datedeb::date = hb.date_debut_livraison::date
-                  AND cp.datefin::date = hb.date_fin_livraison::date
-                ),
-                '[]'::json
-              )
+            'patients', COALESCE(hb.patients, '[]'::jsonb)
           )
           ORDER BY TRIM(hb.numcaisse)
         ) AS caisses
 
       FROM historique_base hb
 
-      -- Important :
-      -- On groupe seulement par signature.
-      -- On ne groupe plus par date_debut/date_fin.
       GROUP BY
         hb.group_key
     )
@@ -321,6 +293,8 @@ function buildHistoriqueGroupedQuery(filterType) {
         '[]'::json
       ) AS patients,
 
+      COALESCE(hg.taches_effectuees, '[]'::jsonb) AS taches_effectuees,
+
       hg.caisses,
       hg.caisses_livrees_globales,
       hg.caisses_restantes_globales
@@ -329,6 +303,7 @@ function buildHistoriqueGroupedQuery(filterType) {
     ORDER BY hg.date_action DESC
   `;
 }
+
 function buildHistoriquePdfDetailsQuery(filterType) {
   const whereSelected =
     filterType === "code_resid"
@@ -361,18 +336,20 @@ function buildHistoriquePdfDetailsQuery(filterType) {
           sl.numcaisse
         FROM signature_livraison sl
         WHERE TRIM(sl.codepharm) = TRIM(h.codepharm)
-        AND TRIM(sl.code_resid) = TRIM(h.code_resid)
-        AND EXISTS (
-          SELECT 1
-          FROM regexp_split_to_table(sl.numcaisse, ',') AS caisse_signee
-          WHERE TRIM(caisse_signee) = TRIM(h.numcaisse)
-        )
+          AND TRIM(sl.code_resid) = TRIM(h.code_resid)
+          AND EXISTS (
+            SELECT 1
+            FROM regexp_split_to_table(sl.numcaisse, ',') AS caisse_signee
+            WHERE regexp_replace(UPPER(TRIM(caisse_signee)), '[[:space:]]+', '', 'g')
+                =
+                regexp_replace(UPPER(TRIM(h.numcaisse::text)), '[[:space:]]+', '', 'g')
+          )
         ORDER BY sl.id DESC
         LIMIT 1
       ) s ON true
 
       WHERE h.id = $1
-      AND ${whereSelected}
+        AND ${whereSelected}
     ),
 
     historique_base AS (
@@ -388,6 +365,10 @@ function buildHistoriquePdfDetailsQuery(filterType) {
         h.nom_signataire,
         h.commentaire_global,
         h.commentaires,
+
+        COALESCE(h.taches_effectuees, '[]'::jsonb) AS taches_effectuees,
+        COALESCE(h.patients, '[]'::jsonb) AS patients,
+
         h.total_caisses,
         h.caisses_scannes,
         h.nombre_patients,
@@ -417,12 +398,14 @@ function buildHistoriquePdfDetailsQuery(filterType) {
           sl.numcaisse
         FROM signature_livraison sl
         WHERE TRIM(sl.codepharm) = TRIM(h.codepharm)
-        AND TRIM(sl.code_resid) = TRIM(h.code_resid)
-        AND EXISTS (
-          SELECT 1
-          FROM regexp_split_to_table(sl.numcaisse, ',') AS caisse_signee
-          WHERE TRIM(caisse_signee) = TRIM(h.numcaisse)
-        )
+          AND TRIM(sl.code_resid) = TRIM(h.code_resid)
+          AND EXISTS (
+            SELECT 1
+            FROM regexp_split_to_table(sl.numcaisse, ',') AS caisse_signee
+            WHERE regexp_replace(UPPER(TRIM(caisse_signee)), '[[:space:]]+', '', 'g')
+                =
+                regexp_replace(UPPER(TRIM(h.numcaisse::text)), '[[:space:]]+', '', 'g')
+          )
         ORDER BY sl.id DESC
         LIMIT 1
       ) s ON true
@@ -432,13 +415,13 @@ function buildHistoriquePdfDetailsQuery(filterType) {
        AND TRIM(o.codepharm) = TRIM(h.codepharm)
 
       WHERE ${whereBase}
-      AND (
-        CASE
-          WHEN COALESCE(h.signature_id, s.id) IS NOT NULL
-            THEN 'SIGN-' || COALESCE(h.signature_id, s.id)::text
-          ELSE 'HIST-' || h.id::text
-        END
-      ) = (SELECT group_key FROM selected_row LIMIT 1)
+        AND (
+          CASE
+            WHEN COALESCE(h.signature_id, s.id) IS NOT NULL
+              THEN 'SIGN-' || COALESCE(h.signature_id, s.id)::text
+            ELSE 'HIST-' || h.id::text
+          END
+        ) = (SELECT group_key FROM selected_row LIMIT 1)
     ),
 
     historique_groupe AS (
@@ -468,6 +451,18 @@ function buildHistoriquePdfDetailsQuery(filterType) {
         MIN(hb.commentaire_global) AS commentaire_global,
         MIN(hb.commentaires::text) AS commentaires,
 
+        COALESCE(
+          (
+            SELECT x.taches_effectuees
+            FROM historique_base x
+            WHERE x.group_key = hb.group_key
+              AND x.taches_effectuees <> '[]'::jsonb
+            ORDER BY x.id DESC
+            LIMIT 1
+          ),
+          '[]'::jsonb
+        ) AS taches_effectuees,
+
         MAX(hb.total_caisses) AS total_caisses,
         COUNT(DISTINCT TRIM(hb.numcaisse)) AS caisses_scannes,
 
@@ -492,26 +487,7 @@ function buildHistoriquePdfDetailsQuery(filterType) {
             'date_fin_livraison', TO_CHAR(hb.date_fin_livraison::date, 'YYYY-MM-DD'),
             'nombre_patients', COALESCE(hb.nombre_patients, 0),
             'nombre_piluliers', COALESCE(hb.nombre_piluliers, 0),
-            'patients',
-              COALESCE(
-                (
-                  SELECT json_agg(
-                    json_build_object(
-                      'codepatient', cp.codepatient,
-                      'nompatient', cp.nompatient,
-                      'nbpilulier', cp.nbpilulier
-                    )
-                    ORDER BY cp.id
-                  )
-                  FROM caisse_piluliers cp
-                  WHERE TRIM(cp.codepharm) = TRIM(hb.codepharm)
-                  AND TRIM(cp.coderesid) = TRIM(hb.code_resid)
-                  AND TRIM(cp.numcaisse) = TRIM(hb.numcaisse)
-                  AND cp.datedeb::date = hb.date_debut_livraison::date
-                  AND cp.datefin::date = hb.date_fin_livraison::date
-                ),
-                '[]'::json
-              )
+            'patients', COALESCE(hb.patients, '[]'::jsonb)
           )
           ORDER BY TRIM(hb.numcaisse)
         ) AS caisses
@@ -574,6 +550,8 @@ function buildHistoriquePdfDetailsQuery(filterType) {
         ),
         '[]'::json
       ) AS patients,
+
+      COALESCE(hg.taches_effectuees, '[]'::jsonb) AS taches_effectuees,
 
       hg.caisses,
       hg.caisses_livrees_globales,

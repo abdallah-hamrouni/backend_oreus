@@ -4,6 +4,21 @@ function getCodePharm(req) {
   return req.user?.codepharm;
 }
 
+// Normalisation côté JavaScript
+// PC 4263 / PC4263 / pc 4263 => PC4263
+function normalizeCaisseCode(value) {
+  return (value || "")
+    .toString()
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, "");
+}
+
+// Normalisation côté PostgreSQL
+// Supprime tous les espaces et met en majuscules
+const normalizeSql = (field) =>
+  `regexp_replace(UPPER(TRIM(${field}::text)), '[[:space:]]+', '', 'g')`;
+
 // Total des caisses actives/futures pour une résidence
 exports.getTotalCaissesResidence = async (req, res) => {
   try {
@@ -19,12 +34,12 @@ exports.getTotalCaissesResidence = async (req, res) => {
     const result = await pool.query(
       `
       SELECT COUNT(
-        DISTINCT TRIM(numcaisse) || '-' || datedeb::date || '-' || datefin::date
+        DISTINCT ${normalizeSql("numcaisse")} || '-' || datedeb::date || '-' || datefin::date
       ) AS total
       FROM caisse_piluliers
       WHERE TRIM(codepharm) = TRIM($1)
-      AND TRIM(coderesid) = TRIM($2)
-      AND datefin::date >= CURRENT_DATE
+        AND TRIM(coderesid) = TRIM($2)
+        AND datefin::date >= CURRENT_DATE
       `,
       [codepharm, codeResid]
     );
@@ -66,8 +81,8 @@ exports.getCaissesResidence = async (req, res) => {
         nbpilulier
       FROM caisse_piluliers
       WHERE TRIM(codepharm) = TRIM($1)
-      AND TRIM(coderesid) = TRIM($2)
-      AND datefin::date >= CURRENT_DATE
+        AND TRIM(coderesid) = TRIM($2)
+        AND datefin::date >= CURRENT_DATE
       ORDER BY numcaisse, datedeb::date, nompatient
       `,
       [codepharm, codeResid]
@@ -86,6 +101,8 @@ exports.getCaisseByNum = async (req, res) => {
     const { numcaisse } = req.params;
     const codepharm = getCodePharm(req);
 
+    const cleanNumCaisse = normalizeCaisseCode(numcaisse);
+
     if (!codepharm) {
       return res.status(401).json({
         error: "Code pharmacie introuvable dans le token",
@@ -112,20 +129,20 @@ exports.getCaisseByNum = async (req, res) => {
           FROM historique_livraison h,
           regexp_split_to_table(h.numcaisse, ',') AS caisse
           WHERE h.statut = 'SIGNE'
-          AND TRIM(h.code_resid) = TRIM(cp.coderesid)
-          AND TRIM(caisse) = TRIM(cp.numcaisse)
-          AND h.date_debut_livraison::date = cp.datedeb::date
-          AND h.date_fin_livraison::date = cp.datefin::date
-          AND TRIM(h.codepharm) = TRIM($1)
+            AND TRIM(h.code_resid) = TRIM(cp.coderesid)
+            AND TRIM(h.codepharm) = TRIM(cp.codepharm)
+            AND ${normalizeSql("caisse")} = ${normalizeSql("cp.numcaisse")}
+            AND h.date_debut_livraison::date = cp.datedeb::date
+            AND h.date_fin_livraison::date = cp.datefin::date
         ) AS deja_signee
 
       FROM caisse_piluliers cp
       WHERE TRIM(cp.codepharm) = TRIM($1)
-      AND TRIM(cp.numcaisse) = TRIM($2)
-      AND cp.datefin::date >= CURRENT_DATE
+        AND ${normalizeSql("cp.numcaisse")} = $2
+        AND cp.datefin::date >= CURRENT_DATE
       ORDER BY cp.id ASC
       `,
-      [codepharm, numcaisse, req.user.id]
+      [codepharm, cleanNumCaisse]
     );
 
     res.status(200).json(result.rows);
@@ -141,6 +158,8 @@ exports.getCaisseByResidence = async (req, res) => {
     const { codeResid, numcaisse } = req.params;
     const codepharm = getCodePharm(req);
 
+    const cleanNumCaisse = normalizeCaisseCode(numcaisse);
+
     if (!codepharm) {
       return res.status(401).json({
         error: "Code pharmacie introuvable dans le token",
@@ -167,21 +186,21 @@ exports.getCaisseByResidence = async (req, res) => {
           FROM historique_livraison h,
           regexp_split_to_table(h.numcaisse, ',') AS caisse
           WHERE h.statut = 'SIGNE'
-          AND TRIM(h.code_resid) = TRIM(cp.coderesid)
-          AND TRIM(caisse) = TRIM(cp.numcaisse)
-          AND h.date_debut_livraison::date = cp.datedeb::date
-          AND h.date_fin_livraison::date = cp.datefin::date
-          AND h.user_id = $4
+            AND TRIM(h.codepharm) = TRIM(cp.codepharm)
+            AND TRIM(h.code_resid) = TRIM(cp.coderesid)
+            AND ${normalizeSql("caisse")} = ${normalizeSql("cp.numcaisse")}
+            AND h.date_debut_livraison::date = cp.datedeb::date
+            AND h.date_fin_livraison::date = cp.datefin::date
         ) AS deja_signee
 
       FROM caisse_piluliers cp
       WHERE TRIM(cp.codepharm) = TRIM($1)
-      AND TRIM(cp.numcaisse) = TRIM($2)
-      AND TRIM(cp.coderesid) = TRIM($3)
-      AND cp.datefin::date >= CURRENT_DATE
+        AND ${normalizeSql("cp.numcaisse")} = $2
+        AND TRIM(cp.coderesid) = TRIM($3)
+        AND cp.datefin::date >= CURRENT_DATE
       ORDER BY cp.id ASC
       `,
-      [codepharm, numcaisse, codeResid, req.user.id]
+      [codepharm, cleanNumCaisse, codeResid]
     );
 
     res.status(200).json(result.rows);

@@ -23,8 +23,16 @@ exports.importOrganisations = async (req, res) => {
 
     for (const item of organisations) {
       const codepharm = String(item.codepharm || "").trim();
-      const codeResid = String(item.coderesid || "").trim();
-      const nomResid = String(item.nomresid || "").trim();
+      const codeResid = String(item.coderesid || item.code_resid || "").trim();
+      const nomResid = String(item.nomresid || item.nom || "").trim();
+
+      const matrixResid = String(
+        item.MatrixResid ||
+          item.matrixResid ||
+          item.matrix_resid ||
+          ""
+      ).trim();
+
       const adr1resid = String(item.adr1resid || "").trim();
       const adr2resid = String(item.adr2resid || "").trim();
       const cpresid = String(item.cpresid || "").trim();
@@ -46,11 +54,11 @@ exports.importOrganisations = async (req, res) => {
         `
         SELECT id
         FROM organisation
-        WHERE TRIM(codepharm) = $1
-          AND LOWER(TRIM(nom)) = LOWER($2)
+        WHERE TRIM(codepharm) = TRIM($1)
+          AND TRIM(code_resid) = TRIM($2)
         LIMIT 1
         `,
-        [codepharm, nomResid]
+        [codepharm, codeResid]
       );
 
       if (existing.rows.length > 0) {
@@ -65,8 +73,9 @@ exports.importOrganisations = async (req, res) => {
             adr1resid = $3,
             adr2resid = $4,
             cpresid = $5,
-            villeresid = $6
-          WHERE id = $7
+            villeresid = $6,
+            matrix_resid = $7
+          WHERE id = $8
           `,
           [
             codeResid,
@@ -75,6 +84,7 @@ exports.importOrganisations = async (req, res) => {
             adr2resid,
             cpresid,
             villeresid,
+            matrixResid,
             organisationId,
           ]
         );
@@ -87,6 +97,7 @@ exports.importOrganisations = async (req, res) => {
           codepharm,
           code_resid: codeResid,
           nom: nomResid,
+          matrix_resid: matrixResid,
         });
       } else {
         const inserted = await client.query(
@@ -98,9 +109,10 @@ exports.importOrganisations = async (req, res) => {
             adr1resid,
             adr2resid,
             cpresid,
-            villeresid
+            villeresid,
+            matrix_resid
           )
-          VALUES ($1, $2, $3, $4, $5, $6, $7)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
           RETURNING id
           `,
           [
@@ -111,6 +123,7 @@ exports.importOrganisations = async (req, res) => {
             adr2resid,
             cpresid,
             villeresid,
+            matrixResid,
           ]
         );
 
@@ -122,6 +135,7 @@ exports.importOrganisations = async (req, res) => {
           codepharm,
           code_resid: codeResid,
           nom: nomResid,
+          matrix_resid: matrixResid,
         });
       }
     }
